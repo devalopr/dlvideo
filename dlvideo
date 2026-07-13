@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Download any video and always produce QuickTime/X-friendly H.264 MP4.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: dlvideo <url> [options] [extra yt-dlp args...]
+
+Options:
+  --start TIME     Start of clip (e.g. 90, 1:30, 01:02:03)
+  --end TIME       End of clip   (e.g. 120, 2:00, 01:05:00)
+  --duration TIME  Length from --start (alternative to --end)
+  --section SPEC   Raw yt-dlp section, e.g. "*1:30-2:00"
+  -h, --help       Show this help
+
+Env:
+  DLVIDEO_BROWSER=brave|chrome|safari   (default: brave)
+  DLVIDEO_NO_COOKIES=1                  skip browser cookies
+  DLVIDEO_COOKIES=/path/cookies.txt     use a cookies file instead
+  DLVIDEO_DIR=~/Downloads               output folder
+
+Examples:
+  dlvideo "URL"
+  dlvideo "URL" --start 1:30 --end 2:45
+  dlvideo "URL" --start 90 --duration 30
+  dlvideo "URL" --section "*10:00-12:00"
+  dlvideo "URL" -f "bv*+ba/b"           # extra yt-dlp args still work
+USAGE
+}
+
+if [[ $# -lt 1 ]]; then
+  usage
+  exit 1
+fi
+
+URL=""
+START=""
+END=""
+DURATION=""
+SECTION=""
+EXTRA=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --start)
+      START="${2:?--start requires a time}"
+      shift 2
+      ;;
+    --end)
+      END="${2:?--end requires a time}"
+      shift 2
+      ;;
+    --duration)
+      DURATION="${2:?--duration requires a time}"
+      shift 2
+      ;;
+    --section)
+      SECTION="${2:?--section requires a spec}"
+      shift 2
+      ;;
+    --)
+      shift
+      EXTRA+=("$@")
+      break
+      ;;
+    -*)
+      # Pass unknown flags through to yt-dlp
+      EXTRA+=("$1")
+      shift
+      # If next token doesn't look like a flag, treat as this flag's value
+      if [[ $# -gt 0 && "$1" != -* && "$1" != http* ]]; then
+        EXTRA+=("$1")
+        shift
+      fi
+      ;;
+    http*://*|https*://*|www.*)
+      if [[ -n "$URL" ]]; then
+        echo "Multiple URLs not supported: $1" >&2
+        exit 1
+      fi
+      URL="$1"
+      shift
+      ;;
+    *)
+      # Allow URL not first, or bare yt-dlp values
+      if [[ -z "$URL" && "$1" == *.* ]]; then
+        URL="$1"
+        shift
+      else
+        EXTRA+=("$1")
+        shift
+      fi
+      ;;
+  esac
+done
+
+if [[ -z "$URL" ]]; then
+  echo "Error: no URL given." >&2
+  usage
+  exit 1
+fi
+
+if [[ -n "$SECTION" && ( -n "$START" || -n "$END" || -n "$DURATION" ) ]]; then
+  echo "Error: use either --section or --start/--end/--duration, not both." >&2
+  exit 1
+fi
+
+if [[ -n "$END" && -n "$DURATION" ]]; then
+  echo "Error: use either --end or --duration, not both." >&2
+  exit 1
+fi
+
+# Build yt-dlp section spec: *START-END  (leading * = time range, not chapter name)
+SECTION_ARGS=()
+if [[ -n "$SECTION" ]]; then
+  SECTION_ARGS=(--download-sections "$SECTION" --force-keyframes-at-cuts)
+elif [[ -n "$START" || -n "$END" || -n "$DURATION" ]]; then
+  s="${START:-0}"
+  if [[ -n "$DURATION" ]]; then
+    # yt-dlp accepts *START+DURATION in some versions; safest is start-end via ffmpeg-style
+    # Use *START-inf with post-trim... actually yt-dlp supports *start-end only.
+    # Convert duration to end with a small python helper for reliability.
+    e="$(python3 -c "
+import re, sys
+def to_sec(t):
+    t = str(t).strip()
+    if re.fullmatch(r'\d+(\.\d+)?', t):
+        return float(t)
+    parts = [float(x) for x in t.split(':')]
+    if len(parts) == 2: h,m,s = 0, parts[0], parts[1]
+    elif len(parts) == 3: h,m,s = parts
+    else: raise SystemExit(f'bad time: {t}')
+    return h*3600 + m*60 + s
+def fmt(sec):
+    sec = float(sec)
+    h = int(sec // 3600); sec %= 3600
+    m = int(sec // 60); s = sec % 60
+    if h: return f'{h}:{m:02d}:{s:06.3f}'.rstrip('0').rstrip('.')
+    return f'{m}:{s:06.3f}'.rstrip('0').rstrip('.')
+start = to_sec('$s')
+dur = to_sec('$DURATION')
+print(fmt(start + dur))
+")"
+    SECTION_ARGS=(--download-sections "*${s}-${e}" --force-keyframes-at-cuts)
+  else
+    e="${END:-inf}"
+    SECTION_ARGS=(--download-sections "*${s}-${e}" --force-keyframes-at-cuts)
+  fi
+fi
+
+OUTDIR="${DLVIDEO_DIR:-$HOME/Downloads}"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/dlvideo.XXXXXX")"
+trap 'rm -rf "$tmpdir"' EXIT
+
+BROWSER="${DLVIDEO_BROWSER:-brave}"
+# Build arg arrays carefully: with `set -u`, expanding an empty
+# "${arr[@]}" is an error in bash ("unbound variable").
+YDL_COMMON=(
+  --no-playlist
+  -o "$tmpdir/%(title).200B [%(id)s].%(ext)s"
+  --merge-output-format mp4
+)
+if ((${#SECTION_ARGS[@]} > 0)); then
+  YDL_COMMON+=("${SECTION_ARGS[@]}")
+fi
+
+COOKIE_ARGS=()
+COOKIE_MODE="none"
+
+if [[ -n "${DLVIDEO_COOKIES:-}" ]]; then
+  COOKIE_ARGS=(--cookies "$DLVIDEO_COOKIES")
+  COOKIE_MODE="file:$DLVIDEO_COOKIES"
+elif [[ "${DLVIDEO_NO_COOKIES:-}" == "1" ]]; then
+  COOKIE_MODE="none"
+else
+  COOKIE_ARGS=(--cookies-from-browser "$BROWSER")
+  COOKIE_MODE="browser:$BROWSER"
+fi
+
+if ((${#SECTION_ARGS[@]} > 0)); then
+  echo "→ Section: ${SECTION_ARGS[1]}"
+fi
+
+# Safe expand: empty arrays become nothing instead of erroring under set -u
+run_ytdlp() {
+  # optional cookie args as first group via global COOKIE_ARGS / YDL_COMMON / EXTRA
+  local -a cmd=(yt-dlp)
+  if ((${#COOKIE_ARGS[@]} > 0)); then
+    cmd+=("${COOKIE_ARGS[@]}")
+  fi
+  cmd+=("${YDL_COMMON[@]}")
+  if ((${#EXTRA[@]} > 0)); then
+    cmd+=("${EXTRA[@]}")
+  fi
+  cmd+=("$URL")
+  "${cmd[@]}" 2>"$tmpdir/yt-dlp.err"
+}
+
+echo "→ Downloading..."
+set +e
+if ((${#COOKIE_ARGS[@]} > 0)); then
+  echo "→ Cookies: $COOKIE_MODE"
+  run_ytdlp
+  status=$?
+  if [[ $status -ne 0 ]]; then
+    err="$(cat "$tmpdir/yt-dlp.err" 2>/dev/null || true)"
+    echo "$err" | tail -8
+
+    if echo "$err" | grep -qiE 'could not find .* cookies database|Operation not permitted|permission denied'; then
+      echo ""
+      echo "⚠  Could not read $BROWSER cookies (macOS often blocks this)."
+      echo "   Retrying without cookies (works for most public videos)..."
+      echo ""
+      echo "   To fix cookies: System Settings → Privacy & Security → Full Disk Access"
+      echo "   → enable your terminal app, quit & reopen it."
+      echo ""
+      COOKIE_ARGS=()
+      run_ytdlp
+      status=$?
+      if [[ $status -ne 0 ]]; then
+        cat "$tmpdir/yt-dlp.err" >&2
+        exit "$status"
+      fi
+    else
+      cat "$tmpdir/yt-dlp.err" >&2
+      exit "$status"
+    fi
+  fi
+else
+  run_ytdlp
+  status=$?
+  if [[ $status -ne 0 ]]; then
+    cat "$tmpdir/yt-dlp.err" >&2
+    exit "$status"
+  fi
+fi
+set -e
+
+shopt -s nullglob
+files=("$tmpdir"/*)
+media=()
+for f in "${files[@]}"; do
+  case "$f" in
+    *.err) continue ;;
+    *.mp4|*.mkv|*.webm|*.mov|*.m4a|*.mp3) media+=("$f") ;;
+  esac
+done
+
+if [[ ${#media[@]} -eq 0 ]]; then
+  echo "Download failed: no media file produced." >&2
+  exit 1
+fi
+
+src="${media[0]}"
+base="$(basename "${src%.*}")"
+# Label clipped files clearly
+if [[ ${#SECTION_ARGS[@]} -gt 0 ]]; then
+  out="$OUTDIR/${base}-clip.mp4"
+else
+  out="$OUTDIR/${base}.mp4"
+fi
+if [[ -e "$out" ]]; then
+  out="$OUTDIR/${base}-h264.mp4"
+fi
+
+codec="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$src" 2>/dev/null || true)"
+echo "→ Source video codec: ${codec:-unknown}"
+
+if [[ "$codec" == "h264" ]]; then
+  echo "→ Already H.264 — remuxing for compatibility..."
+  if ! ffmpeg -y -i "$src" -map "0:v:0" -map "0:a:0?" -c copy -movflags +faststart "$out" 2>/dev/null; then
+    ffmpeg -y -i "$src" -map "0:v:0" -map "0:a:0?" -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart "$out"
+  fi
+else
+  echo "→ Re-encoding to H.264 (this can take a minute)..."
+  ffmpeg -y -i "$src" \
+    -map "0:v:0" -map "0:a:0?" \
+    -c:v libx264 -crf 18 -pix_fmt yuv420p \
+    -c:a aac -b:a 192k \
+    -movflags +faststart \
+    "$out"
+fi
+
+final="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$out")"
+dur="$(ffprobe -v error -show_entries format=duration -of default=nk=1:nw=1 "$out" 2>/dev/null || true)"
+echo "→ Done: $out"
+echo "→ Final video codec: $final"
+if [[ -n "$dur" ]]; then
+  printf '→ Duration: %.1fs\n' "$dur"
+fi
+open -R "$out" 2>/dev/null || true

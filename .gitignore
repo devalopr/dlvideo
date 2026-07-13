@@ -1,0 +1,11 @@
+.DS_Store
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.m4a
+*.mp3
+.idea/
+.vscode/
+*.swp
+*~
