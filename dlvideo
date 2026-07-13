@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download any video and always produce QuickTime/X-friendly H.264 MP4.
+# Download any video and always produce broadly compatible H.264 MP4.
 set -euo pipefail
 
 usage() {

@@ -1,17 +1,14 @@
 # dlvideo
 
-Download videos from the internet and always end up with a **QuickTime- and X-friendly H.264 MP4**.
+Download videos from the internet as **broadly compatible H.264 MP4** files.
 
-Thin wrapper around [yt-dlp](https://github.com/yt-dlp/yt-dlp) + [ffmpeg](https://ffmpeg.org/). Works with YouTube, Instagram, X/Twitter, TikTok, and hundreds of other sites supported by yt-dlp.
+A small wrapper around [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org/). Works with YouTube, Instagram, X/Twitter, TikTok, and hundreds of other sites supported by yt-dlp.
 
 ## Why
 
-Many sites (especially Instagram) serve **VP9** or **AV1** video. Those play fine in browsers, but:
+Many sites serve modern codecs such as **VP9** or **AV1**. Those are efficient, but not every player, editor, or platform accepts them—even when the file extension is `.mp4`.
 
-- **QuickTime** often plays audio only
-- **X/Twitter** uploads can fail
-
-`dlvideo` downloads with yt-dlp, checks the codec, and re-encodes to **H.264 + AAC** when needed.
+`dlvideo` downloads with yt-dlp, checks the video codec, and re-encodes to **H.264 + AAC** when needed so the result works in common desktop players, mobile devices, and upload targets.
 
 ## Requirements
 
@@ -72,11 +69,11 @@ Times can be seconds (`90`), `m:ss` (`1:30`), or `h:mm:ss` (`1:02:03`).
 
 ### Fix an existing file
 
-If you already downloaded something that only plays audio in QuickTime:
+If you already have a video that won’t play or upload where you need it:
 
 ```bash
-to-h264 ~/Downloads/some-vp9-file.mp4
-# → ~/Downloads/some-vp9-file-h264.mp4
+to-h264 ~/Downloads/some-file.mp4
+# → ~/Downloads/some-file-h264.mp4
 ```
 
 ### Extra yt-dlp arguments
@@ -114,11 +111,11 @@ DLVIDEO_BROWSER=chrome dlvideo "URL"
 DLVIDEO_DIR=~/Movies dlvideo "URL"
 ```
 
-## Cookies & macOS privacy
+## Cookies & privacy (macOS)
 
-Some sites (private Instagram, age-gated content) need browser cookies.
+Some sites need browser cookies for private or age-gated content.
 
-**macOS often blocks cookie access** unless your terminal has **Full Disk Access**:
+On macOS, cookie access often requires **Full Disk Access** for your terminal:
 
 1. **System Settings → Privacy & Security → Full Disk Access**
 2. Enable **Terminal** (or iTerm / Warp / Ghostty)
@@ -131,14 +128,14 @@ If cookie reading fails, `dlvideo` automatically retries **without** cookies (en
 ```text
 URL → yt-dlp (download) → probe codec
                           ├─ already H.264 → remux MP4
-                          └─ VP9 / other   → ffmpeg libx264 → H.264 MP4
+                          └─ other codec   → ffmpeg libx264 → H.264 MP4
 ```
 
-Output goes to `~/Downloads` (or `DLVIDEO_DIR`). Finder reveals the finished file on macOS.
+Output goes to `~/Downloads` (or `DLVIDEO_DIR`). On macOS, Finder reveals the finished file.
 
 ## Companion script: `to-h264`
 
-Re-encode any local video to compatible H.264 without downloading:
+Re-encode any local video to H.264 without downloading:
 
 ```bash
 to-h264 video1.mp4 video2.webm
